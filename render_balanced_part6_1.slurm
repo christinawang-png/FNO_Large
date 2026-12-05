@@ -1,14 +1,15 @@
 #!/bin/bash
+#!/bin/bash
 #
 # Replace these SBATCH directives with your cluster-specific account,
 # partition, QOS, or node-request syntax as needed.
 #
 #SBATCH --job-name=implicit_bal_6_1
-#SBATCH --time=07:00:00
+#SBATCH --time=01:00:00
 #SBATCH --cpus-per-task=24
 #SBATCH --mem=48G
-#SBATCH --output=/orcd/home/002/yuanxiuw/FNO_Large/logs/balanced_part6_1_%j.out
-#SBATCH --error=/orcd/home/002/yuanxiuw/FNO_Large/logs/balanced_part6_1_%j.err
+#SBATCH --output=/orcd/home/002/yuanxiuw/FNO_Large/logs_implicit/balanced_part6_1_%j.out
+#SBATCH --error=/orcd/home/002/yuanxiuw/FNO_Large/logs_implicit/balanced_part6_1_%j.err
 
 set -euo pipefail
 
@@ -19,10 +20,10 @@ set -euo pipefail
 PROJECT_DIR="/orcd/home/002/yuanxiuw/FNO_Large"
 
 # Change this only if your current renderer has a different name.
-RENDER_SCRIPT="${PROJECT_DIR}/blender_render_bernstein.py"
+RENDER_SCRIPT="${PROJECT_DIR}/render_surface_shell_dataset.py"
 
 BLENDER_BIN="/orcd/home/002/yuanxiuw/blender-5.1.0-linux-x64/blender"
-LOG_DIR="${PROJECT_DIR}/logs"
+LOG_DIR="${PROJECT_DIR}/logs_implicit"
 
 mkdir -p "${LOG_DIR}"
 

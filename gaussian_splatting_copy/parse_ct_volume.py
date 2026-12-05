@@ -83,9 +83,18 @@ FOREGROUND_IS_GREATER_EQUAL = True
 #     (GRID_CELLS_Z + 1, GRID_CELLS_Y + 1, GRID_CELLS_X + 1)
 #
 # shared scalar/control vertices.
-GRID_CELLS_Z = 32
-GRID_CELLS_Y = 32
-GRID_CELLS_X = 32
+GRID_CELLS_Z = 161
+GRID_CELLS_Y = 94
+GRID_CELLS_X = 103
+
+# Map original scalar values I to FNO controls:
+#
+#     control = CONTROL_SCALE * (I - ISO_VALUE)
+#
+# None means calculate a global scale automatically, with all controls
+# safely inside [-0.48, +0.48]. This avoids clipping and also avoids the
+# FixedVoxelBlock initialization's endpoint safety clamp.
+CONTROL_SCALE = None
 
 # ------------------------------------------------------------
 # Canonical scene scaling
@@ -320,26 +329,31 @@ def quantize_controls(values: np.ndarray) -> np.ndarray:
     return TRAINING_CONTROL_LEVELS[closest_indices]
 
 
-def sample_shared_control_grid(
-    sdf_zyx: np.ndarray,
-    normalized_x: np.ndarray,
-    normalized_y: np.ndarray,
-    normalized_z: np.ndarray,
+def sample_shared_control_grid_from_volume(
+    volume_zyx,
+    normalized_x,
+    normalized_y,
+    normalized_z,
     cells_zyx,
-    control_band_world: float,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    iso_value,
+    control_scale,
+):
     """
-    Sample the SDF at fixed shared grid vertices.
+    Sample original scalar volume values at fixed shared-grid vertices.
 
-    Returns:
-        controls_zyx:
-            shape [cells_z + 1, cells_y + 1, cells_x + 1], values in [-0.5, .5]
+    Controls are:
 
-        grid_x, grid_y, grid_z:
-            normalized world coordinate arrays for control vertices.
+        F = control_scale * (intensity - iso_value)
+
+    Therefore F=0 corresponds directly to the same isosurface used by:
+
+        marching_cubes(volume_zyx, level=iso_value)
+
+    Array order is always [Z, Y, X].
     """
     cells_z, cells_y, cells_x = map(int, cells_zyx)
 
+    # Uniform fixed control-grid vertex locations.
     grid_z = np.linspace(
         normalized_z[0],
         normalized_z[-1],
@@ -361,10 +375,10 @@ def sample_shared_control_grid(
         dtype=np.float32,
     )
 
-    # The stored SDF uses Z,Y,X array order.
-    sdf_interpolator = RegularGridInterpolator(
+    # Original scalar volume is indexed [Z, Y, X].
+    interpolator = RegularGridInterpolator(
         points=(normalized_z, normalized_y, normalized_x),
-        values=sdf_zyx,
+        values=volume_zyx.astype(np.float32),
         method="linear",
         bounds_error=False,
         fill_value=None,
@@ -378,30 +392,37 @@ def sample_shared_control_grid(
     )
 
     query_zyx = np.stack(
-        [zz.reshape(-1), yy.reshape(-1), xx.reshape(-1)],
+        [
+            zz.reshape(-1),
+            yy.reshape(-1),
+            xx.reshape(-1),
+        ],
         axis=1,
     )
 
-    sampled_sdf = sdf_interpolator(query_zyx).reshape(
+    sampled_intensity_zyx = interpolator(query_zyx).reshape(
         cells_z + 1,
         cells_y + 1,
         cells_x + 1,
-    )
-
-    # The source SDF units must be scaled by the same geometry-normalization
-    # factor. Here normalized_x etc. already use that scale, but sdf_zyx
-    # itself remains in original physical units. We infer the scale ratio.
-    original_x_span = float(normalized_x[-1] - normalized_x[0])
-    # normalized span is already in final units; use coordinate relation below.
-    # SDF scaling is handled outside this function by the caller.
-
-    controls = np.clip(
-        sampled_sdf / (2.0 * float(control_band_world)),
-        -0.5,
-        0.5,
     ).astype(np.float32)
 
-    return controls, grid_x, grid_y, grid_z
+    # Negative: values below ISO_VALUE.
+    # Positive: values above ISO_VALUE.
+    #
+    # If you want high-density material to be "inside"/negative instead,
+    # multiply this expression by -1. The F=0 surface is unchanged.
+    controls_zyx = (
+        float(control_scale)
+        * (sampled_intensity_zyx - float(iso_value))
+    ).astype(np.float32)
+
+    return (
+        controls_zyx,
+        grid_x,
+        grid_y,
+        grid_z,
+        sampled_intensity_zyx,
+    )
 
 
 def active_cells_from_shared_grid(
@@ -565,22 +586,55 @@ def main():
         dtype=np.float32,
     )
 
-    if CONTROL_BAND_WORLD is None:
-        control_band_world = 1.5 * float(cell_size_xyz.max())
-    else:
-        control_band_world = float(CONTROL_BAND_WORLD)
-
     print("Normalized scene extent XYZ:", final_extent_xyz)
     print("Approx. cell size XYZ:", cell_size_xyz)
-    print("Control SDF band:", control_band_world)
 
-    controls_zyx, grid_x, grid_y, grid_z = sample_shared_control_grid(
-        sdf_zyx=sdf_zyx,
+    # Compute one global linear scale from the original intensity range.
+    #
+    # 0.48 rather than 0.50 leaves a small margin from the FNO bound and avoids
+    # endpoint adjustments in FixedVoxelBlock.inverse_bounded(..., eps=0.02).
+    intensity_delta = np.abs(
+        volume_zyx.astype(np.float32) - float(ISO_VALUE)
+    )
+    
+    max_intensity_delta = float(intensity_delta.max())
+    
+    if max_intensity_delta <= 0.0:
+        raise RuntimeError(
+            "ISO_VALUE equals every volume intensity; no isosurface exists."
+        )
+    
+    if CONTROL_SCALE is None:
+        control_scale = 0.48 / max_intensity_delta
+    else:
+        control_scale = float(CONTROL_SCALE)
+    
+    (
+        controls_zyx,
+        grid_x,
+        grid_y,
+        grid_z,
+        sampled_intensity_zyx,
+    ) = sample_shared_control_grid_from_volume(
+        volume_zyx=volume_zyx,
         normalized_x=normalized_x,
         normalized_y=normalized_y,
         normalized_z=normalized_z,
         cells_zyx=cells_zyx,
-        control_band_world=control_band_world,
+        iso_value=ISO_VALUE,
+        control_scale=control_scale,
+    )
+    
+    print("Scalar control scale:", control_scale)
+    print(
+        "Control range:",
+        float(controls_zyx.min()),
+        "to",
+        float(controls_zyx.max()),
+    )
+    print(
+        "Fraction outside [-0.5, 0.5]:",
+        float(np.mean(np.abs(controls_zyx) > 0.5)),
     )
 
     if QUANTIZE_TO_TRAINING_LEVELS:
@@ -619,13 +673,14 @@ def main():
         # Reproducibility / coordinate metadata.
         cells_zyx=np.asarray(cells_zyx, dtype=np.int32),
         target_longest_side=np.float32(TARGET_LONGEST_SIDE),
-        control_band_world=np.float32(control_band_world),
+        control_scale=np.float32(control_scale),
         iso_value=np.float32(ISO_VALUE),
         foreground_is_greater_equal=np.bool_(
             FOREGROUND_IS_GREATER_EQUAL
         ),
         normalization_scale=np.float32(normalization_scale),
         original_center_xyz=original_center_xyz,
+        sampled_intensity_zyx=sampled_intensity_zyx,
     )
 
     print("=" * 72)

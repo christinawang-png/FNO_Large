@@ -14,10 +14,10 @@ import numpy as np
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 
-BASE_DIR = PROJECT_ROOT / "implicit_bspline_dataset" / "volumes"
-METADATA_CSV = BASE_DIR / "metadata_volumes.csv"
+BASE_DIR = Path("/orcd/home/002/yuanxiuw/orcd/pool") / "implicit_surface_dataset" / "geometry"
+METADATA_CSV = BASE_DIR / "metadata_geometries.csv"
 
-RENDER_DIR = PROJECT_ROOT / "implicit_bspline_dataset" / "surface_previews"
+RENDER_DIR = BASE_DIR / "surface_previews"
 RENDER_DIR.mkdir(parents=True, exist_ok=True)
 
 # Render settings.
@@ -29,10 +29,6 @@ SAMPLES = 256
 CAMERA_RADIUS = 2.4
 CAMERA_PHI = math.radians(55.0)
 CAMERA_THETA = math.radians(45.0)
-
-# Render one preview per geometry rather than five duplicate previews,
-# one for each sigma.
-ONE_RENDER_PER_GEOMETRY = True
 
 # Neutral preview material.
 SURFACE_COLOR = (0.55, 0.72, 0.95, 1.0)
@@ -131,20 +127,6 @@ def setup_world(scene):
     links.new(
         background_node.outputs["Background"],
         output_node.inputs["Surface"],
-    )
-
-
-def point_light_at(light_obj, target=(0.0, 0.0, 0.0)):
-    """Rotate a light so its local negative Z axis points at target."""
-    direction = (
-        target[0] - light_obj.location.x,
-        target[1] - light_obj.location.y,
-        target[2] - light_obj.location.z,
-    )
-    light_obj.rotation_euler = (
-        bpy.mathutils.Vector(direction)
-        .to_track_quat("-Z", "Y")
-        .to_euler()
     )
 
 
@@ -252,7 +234,7 @@ def make_preview_material():
     return material
 
 
-def load_mesh_object(sample_id, mesh_path_from_csv, material):
+def load_mesh_object(geometry_id, mesh_path_from_csv, material):
     """
     Load a marching-cubes mesh from NPZ and center it using its mesh
     bounding-box center.
@@ -283,7 +265,9 @@ def load_mesh_object(sample_id, mesh_path_from_csv, material):
 
     centered_verts = verts - center
 
-    blender_mesh = bpy.data.meshes.new(f"mesh_{sample_id:06d}")
+    blender_mesh = bpy.data.meshes.new(
+        f"mesh_geom_{geometry_id:06d}"
+    )
     blender_mesh.from_pydata(
         centered_verts.tolist(),
         [],
@@ -292,7 +276,7 @@ def load_mesh_object(sample_id, mesh_path_from_csv, material):
     blender_mesh.update()
 
     mesh_obj = bpy.data.objects.new(
-        f"surface_{sample_id:06d}",
+        f"surface_geom_{geometry_id:06d}",
         blender_mesh,
     )
     bpy.context.scene.collection.objects.link(mesh_obj)
@@ -342,32 +326,23 @@ def parse_args():
 
 def select_rows(rows, start_id, end_id, max_geometries):
     """Filter sample IDs and optionally remove repeated geometry rows."""
-    rows = sorted(rows, key=lambda row: int(row["sample_id"]))
+    rows = sorted(rows, key=lambda row: int(row["geometry_id"]))
 
     if start_id is not None or end_id is not None:
         rows = [
             row
             for row in rows
             if (
-                (start_id is None or int(row["sample_id"]) >= start_id)
-                and (end_id is None or int(row["sample_id"]) <= end_id)
+                (
+                    start_id is None
+                    or int(row["geometry_id"]) >= start_id
+                )
+                and (
+                    end_id is None
+                    or int(row["geometry_id"]) <= end_id
+                )
             )
         ]
-
-    if ONE_RENDER_PER_GEOMETRY:
-        selected_rows = []
-        seen_geometry_ids = set()
-
-        for row in rows:
-            geometry_id = int(row["geometry_id"])
-
-            if geometry_id in seen_geometry_ids:
-                continue
-
-            seen_geometry_ids.add(geometry_id)
-            selected_rows.append(row)
-
-        rows = selected_rows
 
     if max_geometries is not None:
         rows = rows[:max_geometries]
@@ -412,7 +387,7 @@ def main():
     with open(METADATA_CSV, "r", newline="") as f:
         all_rows = list(csv.DictReader(f))
 
-    required_fields = {"sample_id", "geometry_id", "mesh_path", "sigma"}
+    required_fields = {"geometry_id", "mesh_path"}
     missing = required_fields - set(all_rows[0].keys())
 
     if missing:
@@ -431,7 +406,6 @@ def main():
     print("Implicit B-spline surface preview")
     print(f"Metadata: {METADATA_CSV}")
     print(f"Selected preview rows: {len(rows)}")
-    print(f"One render per geometry: {ONE_RENDER_PER_GEOMETRY}")
     print(f"Output directory: {RENDER_DIR}")
     print("=" * 70)
 
@@ -443,9 +417,7 @@ def main():
     preview_material = make_preview_material()
 
     for preview_index, row in enumerate(rows, start=1):
-        sample_id = int(row["sample_id"])
         geometry_id = int(row["geometry_id"])
-        sigma = float(row["sigma"])
         mesh_path = row["mesh_path"]
 
         clear_previous_preview_objects()
@@ -457,20 +429,19 @@ def main():
 
         try:
             mesh_obj, mesh_center = load_mesh_object(
-                sample_id=sample_id,
+                geometry_id=geometry_id,
                 mesh_path_from_csv=mesh_path,
                 material=preview_material,
             )
         except (FileNotFoundError, ValueError, KeyError) as exc:
             print(
-                f"[WARN] sample_id={sample_id}, "
-                f"geometry_id={geometry_id}: {exc}"
+                f"[WARN] geometry_id={geometry_id}: {exc}"
             )
             continue
 
         # Camera tracks this empty at the centered object's origin.
         origin_empty = bpy.data.objects.new(
-            f"origin_{sample_id:06d}",
+            f"origin_geom_{geometry_id:06d}",
             None,
         )
         origin_empty.location = (0.0, 0.0, 0.0)
@@ -487,11 +458,7 @@ def main():
             theta=CAMERA_THETA,
         )
 
-        image_name = (
-            f"surface_geom{geometry_id:06d}_"
-            f"sample{sample_id:06d}_"
-            f"sigma{sigma:.3f}.png"
-        )
+        image_name = f"surface_geom{geometry_id:06d}.png"
         image_path = RENDER_DIR / image_name
 
         scene.render.filepath = str(image_path)
@@ -499,8 +466,7 @@ def main():
 
         print(
             f"[{preview_index}/{len(rows)}] rendered "
-            f"geometry_id={geometry_id}, sample_id={sample_id}, "
-            f"sigma={sigma:.3f}: {image_path}"
+            f"geometry_id={geometry_id}: {image_path}"
         )
 
     print("Done. Surface previews written to", RENDER_DIR)
