@@ -27,6 +27,9 @@ import imageio.v2 as imageio
 import numpy as np
 import torch
 
+import types
+import pathlib
+
 
 # ============================================================
 # PATH SETUP
@@ -37,6 +40,21 @@ FNO_ROOT = REPO_DIR.parent
 
 sys.path.insert(0, str(REPO_DIR))
 sys.path.insert(0, str(FNO_ROOT))
+
+# ============================================================
+# PYTHON 3.13 CHECKPOINT PATH COMPATIBILITY
+# ============================================================
+
+if "pathlib._local" not in sys.modules:
+    pathlib_local_compat = types.ModuleType("pathlib._local")
+
+    pathlib_local_compat.Path = pathlib.Path
+    pathlib_local_compat.PosixPath = pathlib.PosixPath
+    pathlib_local_compat.WindowsPath = pathlib.WindowsPath
+
+    sys.modules["pathlib._local"] = pathlib_local_compat
+    setattr(pathlib, "_local", pathlib_local_compat)
+
 
 
 # ============================================================

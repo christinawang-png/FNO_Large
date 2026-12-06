@@ -101,7 +101,7 @@ from render_tooth_surface_fno import (
 # DEFAULTS
 # ============================================================
 
-SURFACE_GATE_SHARPNESS = 20.0
+SURFACE_GATE_SHARPNESS = 40.0
 
 GRID_LR = 5e-1
 COLOR_LR = 1e-1
